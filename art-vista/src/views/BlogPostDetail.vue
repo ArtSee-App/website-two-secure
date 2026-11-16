@@ -27,7 +27,8 @@ const isLoading = ref(true);
 const error = ref(null);
 
 async function fetchPost(slug) {
-  if (typeof slug !== 'string' || !slug) {
+  // Only plain slugs: the value goes into a URL and the response is rendered as HTML.
+  if (typeof slug !== 'string' || !/^[a-z0-9-]+$/.test(slug)) {
     error.value = 'Invalid blog post identifier. Please check the URL.';
     isLoading.value = false;
     return;

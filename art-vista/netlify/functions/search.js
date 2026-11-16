@@ -1,43 +1,37 @@
 // netlify/functions/search.js
-const fetch    = require('node-fetch');
 const FormData = require('form-data');
+const { HttpError, UpstreamError, preflight, json, bodyBuffer, callBackend, failure } = require('../lib/backend');
+
+const MAX_BODY_BYTES = 6 * 1024 * 1024; // Netlify's own limit for a synchronous function
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 exports.handler = async (event) => {
+  const early = preflight(event);
+  if (early) return early;
+
   try {
-    const BASE   = process.env.ARTVISTA_API_BASE_URL;
-    const SECRET = process.env.ARTVISTA_SECRET_TOKEN;
-
-    // 🔑 Token al
-    const tokRes = await fetch(`${BASE}/get_custom_token/?token=${SECRET}`);
-    if (!tokRes.ok) throw new Error('Failed to fetch token');
-    const { id_token: token } = await tokRes.json();
-
-    // 🚀 Front-end JSON gönderiyor: { bbox: {...}, imageData: "<base64>" }
-    const { bbox, imageData } = JSON.parse(event.body);
+    // The front end sends JSON: { bbox: {...}, imageData: "<base64 JPEG>" }
+    let imageData;
+    try {
+      ({ imageData } = JSON.parse(bodyBuffer(event, MAX_BODY_BYTES).toString('utf8')) || {});
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw new HttpError(400, 'Invalid JSON body');
+    }
+    if (typeof imageData !== 'string' || !imageData || !BASE64.test(imageData)) {
+      throw new HttpError(400, 'Missing or invalid imageData');
+    }
     const buffer = Buffer.from(imageData, 'base64');
 
-    // 🎨 Multipart form oluştur
-    const form = new FormData();
-    form.append('file', buffer, { filename: 'crop.jpg', contentType: 'image/jpeg' });
+    const searchRes = await callBackend('search', '/artwork_search_for_website/', {}, () => {
+      const form = new FormData();
+      form.append('file', buffer, { filename: 'crop.jpg', contentType: 'image/jpeg' });
+      return { method: 'POST', body: form, headers: form.getHeaders() };
+    });
+    if (!searchRes.ok) throw new UpstreamError('search', `status ${searchRes.status}`);
 
-    // 🔍 Arama endpoint’ine POST
-    const searchRes = await fetch(
-      `${BASE}/artwork_search_for_website/?token=${token}`,
-      {
-        method: 'POST',
-        body: form,
-        headers: form.getHeaders()
-      }
-    );
-    if (!searchRes.ok) throw new Error('Search API failed');
-
-    const results = await searchRes.json();
-    return {
-      statusCode: 200,
-      body: JSON.stringify(results)
-    };
+    return json(event, 200, await searchRes.json());
   } catch (err) {
-    console.error(err);
-    return { statusCode: 500, body: err.message };
+    return failure(event, 'search', err);
   }
 };

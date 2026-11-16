@@ -1,43 +1,28 @@
 // netlify/functions/analyze.js
-const fetch = require('node-fetch');
+const { HttpError, UpstreamError, preflight, json, header, bodyBuffer, callBackend, failure } = require('../lib/backend');
+
+const MAX_BODY_BYTES = 6 * 1024 * 1024; // Netlify's own limit for a synchronous function
 
 exports.handler = async (event) => {
+  const early = preflight(event);
+  if (early) return early;
+
   try {
-    const BASE   = process.env.ARTVISTA_API_BASE_URL;
-    const SECRET = process.env.ARTVISTA_SECRET_TOKEN;
+    const contentType = header(event, 'content-type') || '';
+    if (!/^multipart\/form-data;\s*boundary=[\w'()+,\-./:=? ]{1,200}$/i.test(contentType)) {
+      throw new HttpError(415, 'Expected multipart/form-data');
+    }
+    const rawBody = bodyBuffer(event, MAX_BODY_BYTES);
 
-    // 1️⃣ Güvenli token al
-    const tokRes = await fetch(`${BASE}/get_custom_token/?token=${SECRET}`);
-    if (!tokRes.ok) throw new Error('Failed to fetch token');
-    const { id_token } = await tokRes.json();
+    const apiRes = await callBackend('bbox', '/get_bbox_for_website/', {}, () => ({
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body: rawBody
+    }));
+    if (!apiRes.ok) throw new UpstreamError('bbox', `status ${apiRes.status}`);
 
-    // 2️⃣ Handle both base64-encoded and raw bodies
-    const rawBody = event.isBase64Encoded
-      ? Buffer.from(event.body, 'base64')
-      : Buffer.from(event.body);
-
-    const apiRes = await fetch(
-      `${BASE}/get_bbox_for_website/?token=${id_token}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': event.headers['content-type'] },
-        body: rawBody,
-      }
-    );
-    if (!apiRes.ok) throw new Error(`BBox API failed: ${apiRes.status}`);
-
-    const bboxes = await apiRes.json();
-    return {
-      statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-      body: JSON.stringify(bboxes)
-    };
+    return json(event, 200, await apiRes.json());
   } catch (err) {
-    console.error(err);
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: err.message })
-    };
+    return failure(event, 'analyze', err);
   }
 };
